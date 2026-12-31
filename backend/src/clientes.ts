@@ -41,44 +41,42 @@ clientesRouter.post("/registro", async (req, res) => {
 
     const conexion = await pool.connect();
     try {
-        for (let intento = 1; intento <= INTENTOS_MAXIMOS; intento++){
-            try{
-                await conexion.query("BEGIN");
-                const u = await conexion.query(
-                    `INSERT INTO usuarios 
-                    (nombre_apellido, usuario, contrasenia_hash) 
-                    VALUES ($1, $2, $3) 
-                    RETURNING id_user`,
-                    [nombreApellido, usuario, hash]
-                );
-                const c = await conexion.query(
-                    `INSERT INTO clientes (codigo, id_user, tel_cli, mail_cli, nac_dia, nac_mes, acepto_privacidad_en)
-                    VALUES ($1, $2, $3, $4, $5, $6, NOW())
-                    RETURNING id_cliente, codigo`,
-                    [generarCodigo(), u.rows[0].id_user, telefono, email, nacDia ?? null, nacMes ?? null]
-                );
-                await conexion.query("COMMIT");
-                res.status(201).json({
-                    cliente: {...c.rows[0], nombreApellido, usuario, telefono },
-                });
-                return;
-            }
-            catch (error:any) {
-                await conexion.query("ROLLBACK");
-                const duplicado = error.code === "23505";
-                if(duplicado && error.constraint === "clientes_codigo_key"){
-                    continue; // codigo ya existia, se prueba otro
-                }
-                if(duplicado){
-                    res.status(409).json({
-                        error: "Ya existe un cliente con ese usuario, telefono o email"
-                    });
-                    return;
-                }
-                throw error;
-            }
+        await conexion.query("BEGIN");
+        const u = await conexion.query(
+            `INSERT INTO usuarios 
+            (nombre_apellido, usuario, contrasenia_hash) 
+            VALUES ($1, $2, $3) 
+            RETURNING id_user`,
+            [nombreApellido, usuario, hash]
+        );
+        let cliente;
+        for (let intento = 1; intento <= INTENTOS_MAXIMOS && !cliente; intento++){
+            const c = await conexion.query(
+                `INSERT INTO clientes (codigo, id_user, tel_cli, mail_cli, nac_dia, nac_mes, acepto_privacidad_en)
+                VALUES ($1, $2, $3, $4, $5, $6, NOW())
+                RETURNING id_cliente, codigo`,
+                [generarCodigo(), u.rows[0].id_user, telefono, email, nacDia ?? null, nacMes ?? null]
+            );
+            cliente = c.rows[0];
         }
-        throw new Error("No se pudo generar un codigo unico para el cliente despues de " + INTENTOS_MAXIMOS + " intentos");
+        if(!cliente){
+            throw new Error("No se pudo generar un codigo unico para el cliente despues de " + INTENTOS_MAXIMOS + " intentos");
+        }
+        await conexion.query("COMMIT");
+        res.status(201).json({
+            cliente: {...cliente, nombreApellido, usuario, telefono },
+        });
+    }
+    catch (error:any) {
+        await conexion.query("ROLLBACK");
+        const fallo = error.code === "23505";
+        if(fallo){
+            res.status(409).json({
+                error: "Ya existe un cliente con ese usuario, telefono o email"
+            });
+            return;
+        }
+        throw error;
     }
     finally {
         conexion.release();
